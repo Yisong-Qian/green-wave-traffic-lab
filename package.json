@@ -1,0 +1,17 @@
+{
+  "name": "green-wave-traffic-lab",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:pages": "node build.mjs --pages",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "cpsat-js": "1.5.1",
+    "yalps": "0.6.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.0"
+  }
+}
