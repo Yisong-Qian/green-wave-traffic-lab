@@ -1,7 +1,7 @@
 import { CpModel, CpSolverStatus } from "cpsat-js/portable";
 import { mod } from "./public/chart.js";
 import {
-  NODES, ROUTES, available, bandFor, clearance, cumulative, editToGreen,
+  InputError, NODES, ROUTES, available, bandFor, clearance, cumulative, editToGreen,
   greenBounds, validateScenario, verify, windowAt,
 } from "./public/timing.js";
 
@@ -62,13 +62,126 @@ function movement(model, label, difference, maximum, hint) {
   return change;
 }
 
-export function preview(solver, { scenario, plan: previous, reference_scenario: oldScenario, edit: rawEdit }, limit = 10) {
+const infeasible = () => ({ status: "infeasible", message: "在当前约束下，无法让 16 个直行方向同时保有至少 1 秒绿波。" });
+const timeout = () => ({ status: "timeout", message: "在限时内未找到满足全网绿波约束的配时。当前方案仍可使用。" });
+const hasSolution = response => [CpSolverStatus.OPTIMAL, CpSolverStatus.FEASIBLE].includes(response.status);
+
+function readPlan(response, nodes) {
+  return Object.fromEntries(NODES.map(id => [id, {
+    offset: response.value(nodes[id].ew.start),
+    ew_green: response.value(nodes[id].ew.green),
+  }]));
+}
+
+function requireVerifiedCoverage(report, plan, edit) {
+  if (report.coverage !== ROUTES.length || (edit && plan[edit.node].ew_green !== edit.ew_green)) {
+    throw new Error("Independent plan verification failed");
+  }
+}
+
+function priorityBound(scenario, route, edit) {
+  return Math.min(...cumulative(scenario, route).map(([lo, hi], index) => {
+    const node = route.nodes[index];
+    const limits = scenario.nodes[node];
+    const high = greenBounds(scenario.cycle, limits, route.axis)[1];
+    const editedGreen = route.axis === "ew" ? edit.ew_green : available(scenario.cycle, limits) - edit.ew_green;
+    return (node === edit.node ? editedGreen : high) - (hi - lo);
+  }));
+}
+
+function trimChanges(scenario, plan, direct, priority, width) {
+  const candidate = { ...plan };
+  for (const id of NODES) {
+    const current = candidate[id];
+    const original = direct[id];
+    if (original.offset === current.offset && original.ew_green === current.ew_green) continue;
+    candidate[id] = original;
+    const preferred = bandFor(scenario, candidate, priority);
+    if (!preferred || preferred.width < width || !ROUTES.every(route => bandFor(scenario, candidate, route))) {
+      candidate[id] = current;
+    }
+  }
+  return candidate;
+}
+
+function priorityPreview({ solver, model, nodes, scenario, reference, edit, direct, directValid,
+  priority, width, cap, changeCost, limit }) {
+  const started = performance.now();
+  const info = plan => {
+    const report = verify(scenario, plan, reference);
+    requireVerifiedCoverage(report, plan, edit);
+    return { plan, report, route: report.routes.find(route => route.id === priority.id) };
+  };
+  let best = directValid ? info(direct) : null;
+  let upper = cap;
+
+  if (best?.route.window.width !== cap) {
+    model.maximize(width);
+    const result = solver.solve(model, { numWorkers: 1, maxTimeInSeconds: limit });
+    if (result.status === CpSolverStatus.MODEL_INVALID) throw new Error(result.response?.solutionInfo || "Invalid CP-SAT model");
+    if (result.status === CpSolverStatus.INFEASIBLE) {
+      if (best) throw new Error("Solver disagrees with verified seed");
+      return infeasible();
+    }
+    if (hasSolution(result)) {
+      const found = info(readPlan(result, nodes));
+      const knownWidth = Math.max(found.route.window.width, best?.route.window.width ?? 0);
+      if (result.status === CpSolverStatus.OPTIMAL) {
+        upper = result.value(width);
+        if (found.route.window.width !== upper || knownWidth > upper) {
+          throw new Error("Solver disagrees with independently verified priority bandwidth");
+        }
+      } else if (Number.isFinite(result.bestObjectiveBound) && result.bestObjectiveBound >= knownWidth) {
+        upper = Math.min(upper, Math.ceil(result.bestObjectiveBound));
+      }
+      if (!best || found.route.window.width > best.route.window.width) best = found;
+    }
+  }
+
+  if (!best) return timeout();
+  const reached = best.route.window.width;
+  const remaining = limit - (performance.now() - started) / 1000;
+  if (reached === upper && best.plan !== direct && remaining > 0.2) {
+    model.add(width.ge(reached));
+    model.clearHints();
+    for (const id of NODES) {
+      model.addHint(nodes[id].ew.start, best.plan[id].offset);
+      model.addHint(nodes[id].ew.green, best.plan[id].ew_green);
+    }
+    model.maximize(changeCost.negate());
+    const settled = solver.solve(model, { numWorkers: 1, maxTimeInSeconds: remaining });
+    if (hasSolution(settled)) {
+      const found = info(readPlan(settled, nodes));
+      const cost = report => Object.values(report.intersections).reduce((total, phases) => total +
+        Object.values(phases).reduce((sum, phase) => sum + Math.abs(phase.delta.start) + Math.abs(phase.delta.green), 0), 0);
+      if (found.route.window.width >= reached && cost(found.report) < cost(best.report)) best = found;
+    }
+  }
+
+  best = info(trimChanges(scenario, best.plan, direct, priority, best.route.window.width));
+  const optimal = best.route.window.width === upper;
+  return {
+    status: optimal ? "optimal" : "feasible",
+    message: optimal ? "已确认所选方向的绿波窗口达到最优。" : "已复核可行配时，最优性尚未确认。",
+    priority: { route_id: priority.id, upper_bound: upper },
+    plan: best.plan, report: best.report,
+  };
+}
+
+export function preview(solver, { scenario, plan: previous, reference_scenario: oldScenario, edit: rawEdit,
+  priority_route: priorityId }, limit = 10) {
   validateScenario(scenario);
   const cycle = scenario.cycle;
   const reference = { scenario: oldScenario, plan: previous };
   const edit = editToGreen(scenario, rawEdit);
+  const priority = ROUTES.find(route => route.id === priorityId);
+  if (priorityId != null && (!priority || !edit || priority.axis !== rawEdit.axis || !priority.nodes.includes(edit.node))) {
+    throw new InputError("请选择该路口所在道路的优先绿波方向。");
+  }
+  const cap = priority ? priorityBound(scenario, priority, edit) : null;
+  if (priority && cap < 1) return infeasible();
   const direct = initialCandidate(scenario, previous, edit);
-  if (solver.refineSeed) refineCandidate(scenario, edit, direct);
+  if (solver.refineSeed && !priority) refineCandidate(scenario, edit, direct);
   const bands = ROUTES.map(route => bandFor(scenario, direct, route));
   const directValid = bands.every(Boolean);
   const model = new CpModel("green-wave");
@@ -81,6 +194,7 @@ export function preview(solver, { scenario, plan: previous, reference_scenario: 
   const sumWeight = 1 + NODES.length * 2 * (maxChange + maxOffset);
   const minWeight = (1 + ROUTES.length * (cycle - 1)) * sumWeight;
   let score = narrowest.times(minWeight);
+  let changeCost = narrowest.times(0);
 
   const nodes = {};
   for (const node of NODES) {
@@ -119,14 +233,14 @@ export function preview(solver, { scenario, plan: previous, reference_scenario: 
       const label = node + "." + axis;
       const elapsed = movement(model, label + ".shift", offsetDiff, maxOffset, offsetHint);
       const duration = movement(model, label + ".length", green.minus(oldGreen), maxChange, newGreen - oldGreen);
-      score = score.minus(elapsed).minus(duration);
+      changeCost = changeCost.plus(elapsed.times(1)).plus(duration.times(1));
     }
   }
 
   const widths = [];
   for (const [i, route] of ROUTES.entries()) {
     const departure = v(0, cycle - 1, route.id + ".departure");
-    const width = v(1, cycle - 1, route.id + ".width");
+    const width = v(1, route === priority ? cap : cycle - 1, route.id + ".width");
     widths.push(width);
     model.add(narrowest.le(width));
     score = score.plus(width.times(sumWeight));
@@ -152,32 +266,34 @@ export function preview(solver, { scenario, plan: previous, reference_scenario: 
     }
   }
 
+  if (priority) {
+    return priorityPreview({ solver, model, nodes, scenario, reference, edit, direct, directValid,
+      priority, width: widths[ROUTES.indexOf(priority)], cap, changeCost, limit });
+  }
+
   if (directValid) {
     const min = Math.min(...bands.map(band => band.width));
     model.addHint(narrowest, min);
     model.add(narrowest.ge(min));
   }
 
-  model.maximize(score);
+  model.maximize(score.minus(changeCost));
   const response = solver.solve(model, { numWorkers: 1, maxTimeInSeconds: limit });
   const status = response.status;
   if (status === CpSolverStatus.MODEL_INVALID) throw new Error(response.response?.solutionInfo || "Invalid CP-SAT model");
   if (status === CpSolverStatus.INFEASIBLE) {
     if (directValid) throw new Error("Solver disagrees with verified seed");
-    return { status: "infeasible", message: "在当前约束下，无法让 16 个直行方向同时保有至少 1 秒绿波。" };
+    return infeasible();
   }
 
   const optimal = status === CpSolverStatus.OPTIMAL;
   let plan;
-  if (optimal || status === CpSolverStatus.FEASIBLE) {
-    plan = Object.fromEntries(NODES.map(id => [id, {
-      offset: response.value(nodes[id].ew.start),
-      ew_green: response.value(nodes[id].ew.green),
-    }]));
+  if (hasSolution(response)) {
+    plan = readPlan(response, nodes);
   } else if (directValid) {
     plan = direct;
   } else {
-    return { status: "timeout", message: "在限时内未找到满足全网绿波约束的配时。当前方案仍可使用。" };
+    return timeout();
   }
 
   let report = verify(scenario, plan, reference);
@@ -190,9 +306,7 @@ export function preview(solver, { scenario, plan: previous, reference_scenario: 
       report = fallback;
     }
   }
-  if (report.coverage !== ROUTES.length || (edit && plan[edit.node].ew_green !== edit.ew_green)) {
-    throw new Error("Independent plan verification failed");
-  }
+  requireVerifiedCoverage(report, plan, edit);
   if (optimal && (report.min_width !== response.value(narrowest)
       || report.total_width !== widths.reduce((sum, width) => sum + response.value(width), 0))) {
     throw new Error("Solver disagrees with independently verified bandwidth");

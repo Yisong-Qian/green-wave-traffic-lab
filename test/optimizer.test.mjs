@@ -98,3 +98,32 @@ test("the two-minute default covers every direction and can be edited", () => {
   assert.equal(result.report.intersections["1-1"].ns.start, 65);
   assert.equal(result.report.intersections["1-1"].ns.green, 51);
 });
+
+test("the 70-second corner edit maximizes the selected travel direction", () => {
+  const base = demo();
+  const edit = { node: "1-1", axis: "ew", signal: "green", seconds: 70 };
+  for (const [id, expected] of [["ew1-forward", 70], ["ew1-reverse", 64]]) {
+    const result = preview(solver, { ...input(base, edit), priority_route: id }, 5);
+    assert.equal(result.status, "optimal");
+    const route = result.report.routes.find(item => item.id === id);
+    assert.equal(route.window.width, expected);
+    assert.equal(route.previous_width, 21);
+    assert.deepEqual(result.priority, { route_id: id, upper_bound: expected });
+    assert.equal(result.report.coverage, 16);
+    assert.equal(result.report.intersections["1-1"].ew.green, 70);
+    assert.equal(result.report.intersections["1-1"].ns.green, 42);
+  }
+});
+
+test("a time limit reports a verified plan without claiming an unproven priority optimum", () => {
+  const base = demo();
+  const edit = { node: "1-1", axis: "ew", signal: "green", seconds: 70 };
+  const noSearch = { solve: () => ({ status: CpSolverStatus.UNKNOWN }) };
+  const result = preview(noSearch, { ...input(base, edit), priority_route: "ew1-forward" }, 0);
+  assert.equal(result.status, "feasible");
+  const route = result.report.routes.find(item => item.id === "ew1-forward");
+  assert.ok(route.window.width < result.priority.upper_bound);
+  assert.equal(result.report.coverage, 16);
+  assert.throws(() => preview(noSearch, { ...input(base, edit), priority_route: "ew2-forward" }, 0), /优先绿波方向/);
+  assert.throws(() => preview(noSearch, { ...input(base, edit), priority_route: "ns1-forward" }, 0), /优先绿波方向/);
+});

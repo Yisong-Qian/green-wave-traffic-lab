@@ -145,6 +145,12 @@ function renderEditor() {
 
 function renderEditBounds() {
   const axis = $("axis").value;
+  const directions = state.active.report.routes.filter(route => route.axis === axis && route.nodes.includes(state.node));
+  const priority = $("priority-route");
+  const route = directions.find(item => item.id === priority.value)
+    ?? directions.find(item => item.id === state.route) ?? directions[0];
+  priority.replaceChildren(...directions.map(item => new Option(item.road + " · " + item.direction, item.id)));
+  priority.value = route.id;
   const phase = state.active.report.intersections[state.node][axis];
   const key = $("signal").value;
   const [minimum, maximum] = phase[key + "_bounds"];
@@ -470,7 +476,7 @@ function solveInBrowser(input) {
   });
 }
 
-async function requestPreview(scenario, edit) {
+async function requestPreview(scenario, edit, priorityRoute = null) {
   if (state.busy) return;
   state.busy = true;
   if (state.preview) {
@@ -479,17 +485,25 @@ async function requestPreview(scenario, edit) {
     renderAll();
   }
   updateControls();
-  feedback("正在计算全网配时…");
+  feedback(priorityRoute ? "正在优化所选方向的绿波窗口…" : "正在计算全网配时…");
   try {
-    const result = await solveInBrowser({ scenario, plan: state.active.plan, reference_scenario: state.active.scenario, edit });
+    const result = await solveInBrowser({ scenario, plan: state.active.plan, reference_scenario: state.active.scenario,
+      edit, priority_route: priorityRoute });
     if (!result.plan) {
       feedback(result.message || "未生成配时预览。", true);
       return;
     }
     state.preview = { scenario, plan: result.plan, report: result.report };
+    let summary = "";
+    if (result.priority) {
+      state.route = result.priority.route_id;
+      const route = selectedRoute();
+      summary = `${route.road} · ${route.direction}的绿波窗口 ${route.previous_width} → ${route.window.width} 秒。`;
+      if (result.status !== "optimal") summary += `窗口上限为 ${result.priority.upper_bound} 秒。`;
+    }
     clearPlayback();
     renderAll();
-    feedback(result.message + " 预览中，蓝点标记有变化的路口。");
+    feedback(summary + result.message + " 蓝点标记有变化的路口。");
   } catch (error) {
     feedback(error.message + " 当前方案仍可使用。", true);
   } finally {
@@ -553,7 +567,7 @@ $("edit-form").addEventListener("submit", event => {
   event.preventDefault();
   requestPreview(state.active.scenario, {
     node: state.node, axis: $("axis").value, signal: $("signal").value, seconds: Number($("seconds").value),
-  });
+  }, $("priority-route").value);
 });
 for (const select of ["axis", "signal"]) $(select).addEventListener("change", renderEditBounds);
 $("apply").addEventListener("click", () => {

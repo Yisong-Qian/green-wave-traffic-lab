@@ -115,6 +115,7 @@
               <label for="axis">行车方向<select id="axis"><option value="ew">东西直行</option><option value="ns">南北直行</option></select></label>
               <label for="signal">信号灯<select id="signal"><option value="green">绿灯时长</option><option value="red">红灯时长</option></select></label>
             </div>
+            <label class="priority-picker" for="priority-route">优先绿波方向<select id="priority-route"></select></label>
             <label for="seconds">目标时长</label>
             <div class="number-field"><input id="seconds" type="number" required step="1" inputmode="numeric" aria-describedby="bounds"><span>秒</span></div>
             <div id="bounds" class="help"></div>
@@ -180,8 +181,8 @@
           <h3>使用说明</h3>
           <ol class="guide-steps">
             <li>点击地图上的路口，或用「路口配时」面板里的<strong>「选择路口」</strong>下拉框选择 16 个路口中的一个。</li>
-            <li>选择<strong>东西直行或南北直行</strong>，再选绿灯或红灯时长。在「目标时长」按提示范围填入秒数。</li>
-            <li>点击<strong>「计算配时预览」</strong>。顶部显示绿波指标的变化。点击地图上带蓝点的路口，查看启绿与时长的前后值。满意后点「应用到仿真」，或点「取消预览」继续使用当前方案。</li>
+            <li>选择<strong>东西直行或南北直行</strong>和要编辑的信号灯，再选该道路上的「优先绿波方向」。在「目标时长」按提示填入秒数。</li>
+            <li>点击<strong>「计算配时预览」</strong>。配时面板显示优先方向的绿波窗口变化，时空图切换到该方向。点击带蓝点的路口，可查看启绿与时长的前后值。可点「应用到仿真」或「取消预览」。</li>
             <li>在<strong>「路网灯态」</strong>点击「开始车流」，16 个方向会按东西和南北的发车间隔行驶。可用地图下方的暂停、时间滑块和倍速观察 5 个周期内的排队与放行。</li>
             <li>切到<strong>「单车回放」</strong>，选择道路和行驶方向，再点「回放车辆」。可用红灯示例观察等灯，用绿波示例观察连续通行，也可自行输入出发时刻。右上角显示所选路线。</li>
             <li>要修改车程或换向时间，先选中对应走廊或路口，再打开<strong>「路网参数」</strong>。可以设置所选方向各段的最短、最长车程，以及所选路口的黄灯、全红和绿灯上下限。提交后先预览，再应用。</li>
@@ -205,7 +206,7 @@
             <dt>车辆回放</dt>
             <dd>蓝色小车沿所选方向行驶。遇红灯或黄灯时，它停在停止线前，等到绿灯亮起再通过。切换路线或配时方案后，可回放新一趟车辆。</dd>
             <dt>全网联动与计算结果</dt>
-            <dd>系统锁定本次输入的目标时长，并要求 16 个方向各保有至少 1 秒绿波。求解先尽量扩大最窄窗口，再增加窗口总时长，最后尽量减少配时改动。「已复核可行」表示方案通过检查，是否确认最优以页面提示为准。「限时内未找到」表示本次搜索未找到可用方案，当前方案继续生效。</dd>
+            <dd>修改路口时，系统锁定输入的时长，优先扩大所选行驶方向的绿波窗口。全网参与求解，各方向须保有至少 1 秒绿波，达到目标后再尽量少改动配时。预览会区分已确认最优的窗口和已复核的可行方案。通过「路网参数」提交车程或相位约束时，系统优先扩大最窄的绿波窗口。</dd>
           </dl>
         </div>
       </div>
