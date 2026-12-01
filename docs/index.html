@@ -40,14 +40,29 @@
           <div><h2 id="network-title">路网灯态</h2><p>点击任一路口编辑配时</p></div>
           <span id="route-tag" class="route-tag" role="status"></span>
         </div>
-        <form id="probe-form" class="probe-form" aria-label="车辆回放">
+        <div id="map-controls" class="map-controls">
+          <div class="simulation-modes" role="group" aria-label="仿真模式">
+            <button type="button" class="button subtle" id="traffic-mode" aria-pressed="true" disabled>全网车流</button>
+            <button type="button" class="button subtle" id="probe-mode" aria-pressed="false" disabled>单车回放</button>
+          </div>
           <fieldset class="probe-route" id="route-fields" disabled>
             <legend class="sr-only">选择行驶路线</legend>
             <label for="route-axis">道路方向<select id="route-axis"><option value="ew">东西</option><option value="ns">南北</option></select></label>
             <label for="route-road">道路<select id="route-road"></select></label>
             <label for="route-direction">行驶方向<select id="route-direction"></select></label>
           </fieldset>
-          <div class="probe-controls">
+          <form id="traffic-form" class="probe-controls" aria-label="全网车流设置">
+            <div class="traffic-interval">
+              <label for="traffic-ew">东西发车间隔</label>
+              <div class="number-field"><input id="traffic-ew" type="number" min="5" max="120" step="1" value="12" required inputmode="numeric" disabled><span>秒</span></div>
+            </div>
+            <div class="traffic-interval">
+              <label for="traffic-ns">南北发车间隔</label>
+              <div class="number-field"><input id="traffic-ns" type="number" min="5" max="120" step="1" value="12" required inputmode="numeric" disabled><span>秒</span></div>
+            </div>
+            <button type="submit" class="button primary" id="traffic-start" disabled>开始车流</button>
+          </form>
+          <form id="probe-form" class="probe-controls" aria-label="单车回放" hidden>
             <div class="probe-departure">
               <label for="departure">出发时刻</label>
               <div class="number-field"><input id="departure" type="number" min="0" step="1" required value="0" aria-describedby="departure-hint" disabled><span>秒</span></div>
@@ -57,12 +72,13 @@
               <button type="button" class="button subtle" id="red-example" disabled>红灯示例</button>
               <button type="button" class="button subtle" id="green-example" disabled>绿波示例</button>
             </div>
-          </div>
-          <span id="departure-hint" class="sr-only">出发时刻是小车到达首个路口停止线的时间。可直接输入，也可选择示例或点击走廊时空图。</span>
-        </form>
+            <span id="departure-hint" class="sr-only">出发时刻是小车到达首个路口停止线的时间。可直接输入，也可选择示例或点击走廊时空图。</span>
+          </form>
+        </div>
         <div id="map" class="map" aria-label="4 行 4 列交通信号路口">
           <div id="map-roads" class="map-roads">
             <div id="map-highlight" aria-hidden="true"></div>
+            <div id="map-traffic" aria-hidden="true" hidden></div>
             <div id="map-stop-lines" aria-hidden="true"></div>
             <div id="map-vehicle" class="vehicle" aria-hidden="true" hidden><span></span></div>
           </div>
@@ -77,6 +93,10 @@
         <div class="map-footer">
           <div class="map-legend">
             <span><i class="dot red"></i>红灯</span><span><i class="dot yellow"></i>黄灯</span><span><i class="dot green"></i>绿灯</span>
+          </div>
+          <div id="traffic-counts" class="traffic-counts" aria-label="全网车流统计">
+            <span>等待 <strong id="traffic-waiting">0</strong> 辆</span>
+            <span>已驶出 <strong id="traffic-exited">0</strong> 辆</span>
           </div>
           <p id="vehicle-status" class="vehicle-status" role="status"></p>
         </div>
@@ -116,13 +136,13 @@
       </div>
       <div class="chart-toolbar">
         <div id="wave-caption" class="wave-caption" aria-live="polite"></div>
-        <a class="guide-link help" href="#probe-form">返回车辆回放</a>
+        <a class="guide-link help" href="#map-controls">返回路网灯态</a>
       </div>
       <div class="chart-wrap">
         <canvas id="chart" aria-label="各路口绿灯时段、绿波到达范围和仿真时刻。可点击时空图选择出发时刻。" role="img"></canvas>
       </div>
       <div class="chart-bottom">
-        <div class="chart-legend"><span><i class="swatch green"></i>绿灯时段</span><span><i class="swatch band"></i>保证通行范围</span><span><i class="swatch probe"></i>回放轨迹</span></div>
+        <div class="chart-legend"><span><i class="swatch green"></i>绿灯时段</span><span><i class="swatch band"></i>保证通行范围</span><span id="probe-legend" hidden><i class="swatch probe"></i>回放轨迹</span></div>
         <span id="probe-result" class="help" role="status"></span>
       </div>
       <details class="detail">
@@ -162,7 +182,8 @@
             <li>点击地图上的路口，或用「路口配时」面板里的<strong>「选择路口」</strong>下拉框选择 16 个路口中的一个。</li>
             <li>选择<strong>东西直行或南北直行</strong>，再选绿灯或红灯时长。在「目标时长」按提示范围填入秒数。</li>
             <li>点击<strong>「计算配时预览」</strong>。顶部显示绿波指标的变化。点击地图上带蓝点的路口，查看启绿与时长的前后值。满意后点「应用到仿真」，或点「取消预览」继续使用当前方案。</li>
-            <li>在<strong>「路网灯态」</strong>选择东西或南北、具体道路及行驶方向。地图会高亮道路，右上角显示所选路线。点击「回放车辆」查看通行效果。默认使用红灯示例，也可以选「绿波示例」或自行填写出发时刻。用地图下方的播放按钮、时间滑块和倍速观察停车和起步。</li>
+            <li>在<strong>「路网灯态」</strong>点击「开始车流」，16 个方向会按东西和南北的发车间隔行驶。可用地图下方的暂停、时间滑块和倍速观察 5 个周期内的排队与放行。</li>
+            <li>切到<strong>「单车回放」</strong>，选择道路和行驶方向，再点「回放车辆」。可用红灯示例观察等灯，用绿波示例观察连续通行，也可自行输入出发时刻。右上角显示所选路线。</li>
             <li>要修改车程或换向时间，先选中对应走廊或路口，再打开<strong>「路网参数」</strong>。可以设置所选方向各段的最短、最长车程，以及所选路口的黄灯、全红和绿灯上下限。提交后先预览，再应用。</li>
           </ol>
           <p class="guide-example"><strong>动手试一次。</strong> 在 120 秒演示方案里，将 1-1 路口的东西绿灯从 56 秒改为 61 秒。预览中，同一路口的南北绿灯会从 56 秒变为 51 秒。</p>
@@ -179,6 +200,8 @@
             <dd>在窗口内通过首个路口，且各段车程落在设定范围内、下游畅通，就能在后续三个路口都遇到绿灯。窗口含起点、不含终点。「已覆盖方向」统计有可用窗口的方向数，「最窄绿波窗口」显示其中最短的窗口。</dd>
             <dt>走廊时空图</dt>
             <dd>横轴是仿真时间，纵向是依次经过的路口。绿色横条是各口的绿灯时段，浅绿色带是保证通行的到达范围，蓝线是按各段车程中点回放的车辆轨迹。</dd>
+            <dt>全网车流</dt>
+            <dd>东西、南北发车间隔默认都是 12 秒，可设为 5–120 秒。各方向的车辆在停止线前按到达顺序排队。绿灯期间同向车辆至少间隔 2 秒通过。停止线旁的数字表示该方向的等待车辆总数，包括超出地图显示空间的车辆。</dd>
             <dt>车辆回放</dt>
             <dd>蓝色小车沿所选方向行驶。遇红灯或黄灯时，它停在停止线前，等到绿灯亮起再通过。切换路线或配时方案后，可回放新一趟车辆。</dd>
             <dt>全网联动与计算结果</dt>

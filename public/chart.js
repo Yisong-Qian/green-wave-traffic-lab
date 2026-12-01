@@ -2,12 +2,13 @@ export function mod(value, cycle) {
   return ((value % cycle) + cycle) % cycle;
 }
 
-export function progressionProbe(report, route, departure) {
+export function progressionProbe(report, route, departure, earliestPass = []) {
   let arrival = departure;
   return route.nodes.map((node, index) => {
     const green = report.intersections[node][route.axis];
-    const elapsed = mod(arrival - green.start, report.cycle);
-    const pass = elapsed < green.green ? arrival : arrival + report.cycle - elapsed;
+    const ready = Math.max(arrival, earliestPass[index] ?? arrival);
+    const elapsed = mod(ready - green.start, report.cycle);
+    const pass = elapsed < green.green ? ready : ready + report.cycle - elapsed;
     const stop = { node, arrival, pass };
     if (index < route.segments.length) {
       const [lo, hi] = route.segments[index].travel;

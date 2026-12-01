@@ -1,6 +1,8 @@
 import { mod, progressionProbe, Timeline } from "./chart.js";
 import { demo } from "./timing.js";
 import { EXIT_SECONDS, redWaitDeparture, signalAt, vehicleAt } from "./vehicle.js";
+import { createTraffic, TRAFFIC_CYCLES } from "./traffic.js";
+import { routeLayout, setPosition, TrafficMap } from "./traffic-map.js";
 
 const $ = id => document.getElementById(id);
 const AXES = { ew: "东西", ns: "南北" };
@@ -13,7 +15,7 @@ const stopLines = [];
 let vehicleLayout;
 const state = {
   active: null, preview: null, busy: false, route: "ew1-forward", node: "1-1",
-  time: 0, horizon: 0, playing: false, frame: null, probe: null,
+  time: 0, horizon: 0, playing: false, frame: null, probe: null, mode: "traffic", traffic: null,
 };
 const view = () => state.preview || state.active;
 const selectedRoute = () => view().report.routes.find(route => route.id === state.route);
@@ -23,7 +25,11 @@ const format = value => Number.isInteger(value) ? String(value) : value.toFixed(
 const signed = value => value > 0 ? "+" + value : String(value);
 const timeText = value => format(value) + " 秒";
 const windowText = band => band ? `${band.start}–${band.end} 秒` : "无";
-const chart = new Timeline($("chart"), time => chooseDeparture(time));
+const chart = new Timeline($("chart"), time => {
+  if (state.mode === "traffic") seek(time);
+  else chooseDeparture(time);
+});
+const trafficMap = new TrafficMap($("map-traffic"), $("map-roads"), mapButtons);
 
 function make(tag, className, text) {
   const element = document.createElement(tag);
@@ -188,7 +194,7 @@ function renderCorridor() {
     caption.append(make("span", "help", width));
   }
   populateTables(report, route);
-  layoutVehicle();
+  if (state.mode === "probe") layoutVehicle();
   renderTimeline();
 }
 
@@ -199,10 +205,14 @@ function playbackLimit() {
 function renderTimeline() {
   const { report } = view();
   const route = selectedRoute();
-  const longestTrip = route.segments.reduce((total, segment) => total + segment.travel[1], 0);
-  const lastEnvelope = route.arrivals.at(-1)?.latest ?? 0;
-  const end = state.probe ? playbackLimit() : 0;
-  state.horizon = Math.ceil(Math.max(report.cycle + longestTrip, lastEnvelope + 1, end) / 10) * 10;
+  if (state.mode === "traffic") {
+    state.horizon = state.traffic?.horizon ?? report.cycle * TRAFFIC_CYCLES;
+  } else {
+    const longestTrip = route.segments.reduce((total, segment) => total + segment.travel[1], 0);
+    const lastEnvelope = route.arrivals.at(-1)?.latest ?? 0;
+    const end = state.probe ? playbackLimit() : 0;
+    state.horizon = Math.ceil(Math.max(report.cycle + longestTrip, lastEnvelope + 1, end) / 10) * 10;
+  }
   $("scrubber").max = state.horizon;
   state.time = Math.min(state.time, state.horizon);
   chart.set({ report, route, horizon: state.horizon, probe: state.probe });
@@ -233,41 +243,25 @@ function paint() {
   $("clock").value = state.time.toFixed(1) + " 秒";
   $("scrubber").value = state.time;
   chart.draw(state.time);
-  paintVehicle();
-}
-
-function setPosition(element, [x, y]) {
-  element.style.left = x + "px";
-  element.style.top = y + "px";
+  if (state.mode === "traffic") {
+    const { waiting, exited } = trafficMap.draw(state.traffic, state.time, report, state.route);
+    for (const [id, count] of [["traffic-waiting", waiting], ["traffic-exited", exited]]) {
+      const element = $(id);
+      if (element.textContent !== String(count)) element.textContent = count;
+    }
+  } else {
+    paintVehicle();
+  }
 }
 
 function layoutVehicle() {
-  const roads = $("map-roads");
-  const route = selectedRoute();
-  const [firstY, firstX] = coord(route.nodes[0]);
-  const [lastY, lastX] = coord(route.nodes.at(-1));
-  const dx = Math.sign(lastX - firstX);
-  const dy = Math.sign(lastY - firstY);
-  const heading = Math.atan2(dy, dx) + "rad";
-  const halfCar = parseFloat(getComputedStyle(roads).getPropertyValue("--car-length")) / 2;
-  const laneOffset = 7;
-
-  vehicleLayout = route.nodes.map((node, index) => {
-    const { button } = mapButtons.get(node);
-    const [row, column] = coord(node);
-    const x = column * roads.clientWidth / 100 - dy * laneOffset;
-    const y = row * roads.clientHeight / 100 + dx * laneOffset;
-    const edge = (dx ? button.offsetWidth : button.offsetHeight) / 2 + 1;
-    const setback = edge + halfCar + 1;
-    const line = stopLines[index];
+  const carLength = parseFloat(getComputedStyle($("map-roads")).getPropertyValue("--car-length"));
+  const { heading, stops } = routeLayout(selectedRoute(), mapButtons, carLength);
+  vehicleLayout = stops;
+  for (const [index, line] of stopLines.entries()) {
     line.style.setProperty("--heading", heading);
-    setPosition(line, [x - dx * edge, y - dy * edge]);
-    return {
-      approach: [x - dx * setback, y - dy * setback],
-      center: [x, y],
-      exit: [x + dx * setback, y + dy * setback],
-    };
-  });
+    setPosition(line, stops[index].line);
+  }
   $("map-vehicle").style.setProperty("--heading", heading);
 }
 
@@ -360,6 +354,9 @@ function populateTables(report, route) {
 }
 
 function renderAll() {
+  const { report } = view();
+  if (state.traffic) state.traffic = createTraffic(report, state.traffic.intervals);
+  if (state.mode === "traffic") trafficMap.layout(report.routes);
   renderMetrics();
   renderMap();
   renderEditor();
@@ -398,9 +395,38 @@ function clearPlayback() {
   $("probe-result").textContent = "";
 }
 
+function renderMode() {
+  const traffic = state.mode === "traffic";
+  $("map").dataset.mode = state.mode;
+  $("traffic-mode").setAttribute("aria-pressed", String(traffic));
+  $("probe-mode").setAttribute("aria-pressed", String(!traffic));
+  $("traffic-form").hidden = !traffic;
+  $("traffic-counts").hidden = !traffic;
+  $("probe-form").hidden = traffic;
+  $("probe-legend").hidden = traffic;
+  $("map-stop-lines").hidden = traffic;
+  $("map-vehicle").hidden = true;
+  $("map-traffic").hidden = true;
+  $("vehicle-status").textContent = "";
+  $("chart").setAttribute("aria-label", traffic
+    ? "各路口绿灯时段、绿波到达范围和仿真时刻。可点击时空图调整仿真时间。"
+    : "各路口绿灯时段、绿波到达范围和仿真时刻。可点击时空图选择出发时刻。");
+}
+
+function selectMode(mode) {
+  if (mode === state.mode) return;
+  clearPlayback();
+  state.traffic = null;
+  state.mode = mode;
+  $("traffic-start").textContent = "开始车流";
+  renderMode();
+  if (mode === "traffic") trafficMap.layout(view().report.routes);
+  renderCorridor();
+}
+
 function selectRoute(id) {
   state.route = id;
-  clearPlayback();
+  if (state.mode === "probe") clearPlayback();
   renderMap();
   renderCorridor();
 }
@@ -425,7 +451,8 @@ function updateControls() {
   $("edit-fields").disabled = state.busy || !state.active;
   $("settings-open").disabled = state.busy || !state.active;
   $("preview-actions").hidden = !state.preview || state.busy;
-  for (const id of ["node-select", "route-fields", "play", "scrubber", "departure", "probe-start"]) $(id).disabled = !state.active;
+  for (const id of ["node-select", "route-fields", "play", "scrubber", "departure", "probe-start",
+    "traffic-mode", "probe-mode", "traffic-ew", "traffic-ns", "traffic-start"]) $(id).disabled = !state.active;
 }
 
 function solveInBrowser(input) {
@@ -557,22 +584,39 @@ $("route-road").addEventListener("change", event => {
   selectRoute(next.id);
 });
 $("route-direction").addEventListener("change", event => selectRoute(event.target.value));
+$("traffic-mode").addEventListener("click", () => selectMode("traffic"));
+$("probe-mode").addEventListener("click", () => selectMode("probe"));
 for (const id of ["red-example", "green-example"]) {
   $(id).addEventListener("click", event => chooseDeparture(Number(event.currentTarget.value)));
 }
-$("scrubber").addEventListener("input", event => {
+function seek(time) {
+  if (!state.active) return;
   setAnimation(false);
-  state.time = Number(event.target.value);
+  state.time = time;
   paint();
-});
+}
+$("scrubber").addEventListener("input", event => seek(Number(event.target.value)));
 $("play").addEventListener("click", () => {
   if (state.playing) {
     setAnimation(false);
     return;
   }
+  if (state.mode === "traffic" && !state.traffic) {
+    $("traffic-form").requestSubmit();
+    return;
+  }
   if (state.probe && state.time >= playbackLimit()) state.time = state.probe[0].arrival;
   if (state.time >= state.horizon) state.time = 0;
   paint();
+  setAnimation(true);
+});
+$("traffic-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const intervals = { ew: $("traffic-ew").valueAsNumber, ns: $("traffic-ns").valueAsNumber };
+  state.traffic = createTraffic(view().report, intervals);
+  state.time = 0;
+  $("traffic-start").textContent = "重新开始";
+  renderTimeline();
   setAnimation(true);
 });
 $("probe-form").addEventListener("submit", event => {
@@ -595,10 +639,12 @@ function start() {
   try {
     state.active = demo();
     buildMap();
+    renderMode();
     renderAll();
     new ResizeObserver(() => {
-      layoutVehicle();
-      paintVehicle();
+      if (state.mode === "traffic") trafficMap.layout(view().report.routes);
+      else layoutVehicle();
+      paint();
     }).observe($("map-roads"));
   } catch {
     const error = $("startup-error");
