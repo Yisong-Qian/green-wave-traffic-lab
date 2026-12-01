@@ -1,5 +1,6 @@
 import { mod, progressionProbe, Timeline } from "./chart.js";
 import { demo } from "./timing.js";
+import { EXIT_SECONDS, redWaitDeparture, signalAt, vehicleAt } from "./vehicle.js";
 
 const $ = id => document.getElementById(id);
 const AXES = { ew: "东西", ns: "南北" };
@@ -8,6 +9,8 @@ const LAMP_ORDER = ["red", "yellow", "green"];
 const GRID_SIZE = 4;
 const mapButtons = new Map();
 const roadLabels = new Map();
+const stopLines = [];
+let vehicleLayout;
 const state = {
   active: null, preview: null, busy: false, route: "ew1-forward", node: "1-1",
   time: 0, horizon: 0, playing: false, frame: null, probe: null,
@@ -33,6 +36,9 @@ function buildMap() {
   const roads = $("map-roads");
   const picker = $("node-select");
   for (let i = 0; i < GRID_SIZE; i++) {
+    const stopLine = make("span", "stop-line");
+    $("map-stop-lines").append(stopLine);
+    stopLines.push(stopLine);
     for (const [orientation, name] of [["horizontal", "东" + (i + 1)], ["vertical", "北" + (i + 1)]]) {
       const road = make("div", "road " + orientation);
       road.style.setProperty("--position", gridPosition(i) + "%");
@@ -92,6 +98,7 @@ function renderMetrics() {
 function renderMap() {
   const route = selectedRoute();
   $("route-tag").textContent = route.road + " · " + route.direction;
+  $("map-roads").dataset.axis = route.axis;
   const highlight = $("map-highlight");
   highlight.className = route.axis === "ew" ? "horizontal" : "vertical";
   const values = coord(route.nodes[0]);
@@ -99,6 +106,7 @@ function renderMap() {
   for (const [name, label] of roadLabels) label.classList.toggle("active", name === route.road);
   for (const [node, { button }] of mapButtons) {
     button.setAttribute("aria-pressed", String(state.node === node));
+    button.classList.toggle("on-route", route.nodes.includes(node));
     const phases = view().report.intersections[node];
     const changed = state.preview && Object.values(phases).some(phase => Object.values(phase.delta).some(Boolean));
     button.classList.toggle("changed", Boolean(changed));
@@ -148,7 +156,7 @@ function chooseDeparture(time) {
   $("departure").value = mod(time, view().report.cycle);
 }
 
-function renderCorridor(resetDeparture = false) {
+function renderCorridor() {
   const { report } = view();
   const route = selectedRoute();
   $("route").replaceChildren(...report.routes.map(item => {
@@ -159,9 +167,12 @@ function renderCorridor(resetDeparture = false) {
   }));
   $("route").value = route.id;
   $("departure").max = report.cycle - 1;
-  if (resetDeparture || Number($("departure").value) >= report.cycle) {
-    $("departure").value = route.window ? route.window.start : 0;
-  }
+  const redDeparture = redWaitDeparture(report, route);
+  $("red-example").disabled = redDeparture === null;
+  $("red-example").value = redDeparture ?? "";
+  $("green-example").disabled = !route.window;
+  $("green-example").value = route.window?.start ?? "";
+  chooseDeparture(redDeparture ?? route.window?.start ?? 0);
   const caption = $("wave-caption");
   caption.replaceChildren(make("strong", "", "出发窗口 " + windowText(route.window)));
   if (route.window) {
@@ -171,7 +182,12 @@ function renderCorridor(resetDeparture = false) {
     caption.append(make("span", "help", width));
   }
   populateTables(report, route);
+  layoutVehicle();
   renderTimeline();
+}
+
+function playbackLimit() {
+  return state.probe ? state.probe.at(-1).pass + EXIT_SECONDS : state.horizon;
 }
 
 function renderTimeline() {
@@ -179,8 +195,8 @@ function renderTimeline() {
   const route = selectedRoute();
   const longestTrip = route.segments.reduce((total, segment) => total + segment.travel[1], 0);
   const lastEnvelope = route.arrivals.at(-1)?.latest ?? 0;
-  const lastPass = state.probe?.at(-1)?.pass ?? 0;
-  state.horizon = Math.ceil(Math.max(report.cycle + longestTrip, lastEnvelope + 1, lastPass + 1) / 10) * 10;
+  const end = state.probe ? playbackLimit() : 0;
+  state.horizon = Math.ceil(Math.max(report.cycle + longestTrip, lastEnvelope + 1, end) / 10) * 10;
   $("scrubber").max = state.horizon;
   state.time = Math.min(state.time, state.horizon);
   chart.set({ report, route, horizon: state.horizon, probe: state.probe });
@@ -194,8 +210,7 @@ function paint() {
     const phases = report.intersections[node];
     const labels = [node];
     for (const [axis, name] of Object.entries(AXES)) {
-      const phase = phases[axis].segments.find(item => mod(state.time - item.start, report.cycle) < item.duration);
-      const value = phase.state;
+      const value = signalAt(phases[axis], state.time, report.cycle);
       if (heads[axis].dataset.state !== value) heads[axis].dataset.state = value;
       labels.push(name + LIGHTS[value]);
       if (node === state.node) {
@@ -215,27 +230,83 @@ function paint() {
   paintVehicle();
 }
 
+function setPosition(element, [x, y]) {
+  element.style.left = x + "px";
+  element.style.top = y + "px";
+}
+
+function layoutVehicle() {
+  const roads = $("map-roads");
+  const route = selectedRoute();
+  const [firstY, firstX] = coord(route.nodes[0]);
+  const [lastY, lastX] = coord(route.nodes.at(-1));
+  const dx = Math.sign(lastX - firstX);
+  const dy = Math.sign(lastY - firstY);
+  const heading = Math.atan2(dy, dx) + "rad";
+  const halfCar = parseFloat(getComputedStyle(roads).getPropertyValue("--car-length")) / 2;
+  const laneOffset = 7;
+
+  vehicleLayout = route.nodes.map((node, index) => {
+    const { button } = mapButtons.get(node);
+    const [row, column] = coord(node);
+    const x = column * roads.clientWidth / 100 - dy * laneOffset;
+    const y = row * roads.clientHeight / 100 + dx * laneOffset;
+    const edge = (dx ? button.offsetWidth : button.offsetHeight) / 2 + 1;
+    const setback = edge + halfCar + 1;
+    const line = stopLines[index];
+    line.style.setProperty("--heading", heading);
+    setPosition(line, [x - dx * edge, y - dy * edge]);
+    return {
+      approach: [x - dx * setback, y - dy * setback],
+      center: [x, y],
+      exit: [x + dx * setback, y + dy * setback],
+    };
+  });
+  $("map-vehicle").style.setProperty("--heading", heading);
+}
+
 function paintVehicle() {
   const marker = $("map-vehicle");
+  const status = $("vehicle-status");
   const probe = state.probe;
-  if (!probe || state.time < probe[0].arrival) {
-    marker.hidden = true;
-    return;
+  const frame = probe && vehicleAt(probe, state.time);
+  let wait = "";
+  let message = "";
+  marker.hidden = !frame;
+
+  if (frame) {
+    const { index, kind, progress } = frame;
+    const { approach, center, exit } = vehicleLayout[index];
+    const node = probe[index].node;
+    const next = probe[index + 1];
+    let from = approach;
+    let to = approach;
+    if (kind === "waiting") {
+      const { report } = view();
+      wait = signalAt(report.intersections[node][selectedRoute().axis], state.time, report.cycle);
+      message = `在 ${node} 等${LIGHTS[wait]}`;
+    } else if (kind === "travel") {
+      from = center;
+      to = vehicleLayout[index + 1].approach;
+      message = `驶向 ${next.node}`;
+    } else {
+      to = next ? center : exit;
+      message = kind === "finished" ? `已通过 ${probe.length} 个路口` : `正在通过 ${node}`;
+    }
+    setPosition(marker, from.map((start, axis) => start + (to[axis] - start) * progress));
+  } else if (probe) {
+    message = `等待出发 · 第 ${format(probe[0].arrival)} 秒`;
   }
-  const next = probe.findIndex(stop => stop.arrival > state.time);
-  let [y, x] = coord(probe.at(-1).node);
-  if (next > 0) {
-    const previous = probe[next - 1];
-    const to = probe[next];
-    const progress = Math.max(0, (state.time - previous.pass) / (to.arrival - previous.pass));
-    const [startY, startX] = coord(previous.node);
-    const [endY, endX] = coord(to.node);
-    y = startY + (endY - startY) * progress;
-    x = startX + (endX - startX) * progress;
-  }
-  marker.style.top = y + "%";
-  marker.style.left = x + "%";
-  marker.hidden = false;
+
+  for (const [index, line] of stopLines.entries()) setWaitState(line, index === frame?.index ? wait : "");
+  setWaitState(marker, wait);
+  setWaitState(status, wait);
+  if (status.textContent !== message) status.textContent = message;
+}
+
+function setWaitState(element, wait) {
+  if (wait && element.dataset.wait !== wait) element.dataset.wait = wait;
+  if (!wait && element.dataset.wait) delete element.dataset.wait;
 }
 
 function populateTables(report, route) {
@@ -286,7 +357,7 @@ function renderAll() {
   renderMetrics();
   renderMap();
   renderEditor();
-  renderCorridor(true);
+  renderCorridor();
   updateControls();
 }
 
@@ -295,12 +366,12 @@ function setAnimation(playing) {
   if (state.frame !== null) cancelAnimationFrame(state.frame);
   state.frame = null;
   $("play").textContent = playing ? "Ⅱ" : "▶";
-  $("play").setAttribute("aria-label", playing ? "暂停灯态" : "播放灯态");
+  $("play").setAttribute("aria-label", playing ? "暂停仿真" : "播放仿真");
   if (!playing) return;
   let last;
   const step = timestamp => {
     if (last !== undefined) {
-      const limit = state.probe ? state.probe.at(-1).pass : state.horizon;
+      const limit = playbackLimit();
       state.time = Math.min(limit, state.time + (timestamp - last) / 1000 * Number($("rate").value));
       paint();
       if (state.time >= limit) {
@@ -325,7 +396,7 @@ function selectRoute(id) {
   state.route = id;
   clearPlayback();
   renderMap();
-  renderCorridor(true);
+  renderCorridor();
 }
 
 function selectNode(node) {
@@ -348,7 +419,7 @@ function updateControls() {
   $("edit-fields").disabled = state.busy || !state.active;
   $("settings-open").disabled = state.busy || !state.active;
   $("preview-actions").hidden = !state.preview || state.busy;
-  for (const id of ["node-select", "route", "play", "scrubber", "probe-start"]) $(id).disabled = !state.active;
+  for (const id of ["node-select", "route", "play", "scrubber", "departure", "probe-start"]) $(id).disabled = !state.active;
 }
 
 function solveInBrowser(input) {
@@ -468,6 +539,9 @@ $("discard").addEventListener("click", () => {
 });
 
 $("route").addEventListener("change", event => selectRoute(event.target.value));
+for (const id of ["red-example", "green-example"]) {
+  $(id).addEventListener("click", event => chooseDeparture(Number(event.currentTarget.value)));
+}
 $("scrubber").addEventListener("input", event => {
   setAnimation(false);
   state.time = Number(event.target.value);
@@ -478,7 +552,7 @@ $("play").addEventListener("click", () => {
     setAnimation(false);
     return;
   }
-  if (state.probe && state.time >= state.probe.at(-1).pass) state.time = state.probe[0].arrival;
+  if (state.probe && state.time >= playbackLimit()) state.time = state.probe[0].arrival;
   if (state.time >= state.horizon) state.time = 0;
   paint();
   setAnimation(true);
@@ -504,6 +578,10 @@ function start() {
     state.active = demo();
     buildMap();
     renderAll();
+    new ResizeObserver(() => {
+      layoutVehicle();
+      paintVehicle();
+    }).observe($("map-roads"));
   } catch {
     const error = $("startup-error");
     error.textContent = "无法加载演示路网，请刷新页面后重试。";

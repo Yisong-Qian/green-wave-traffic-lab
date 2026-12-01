@@ -38,23 +38,39 @@
       <section class="panel network" aria-labelledby="network-title">
         <div class="panel-heading">
           <div><h2 id="network-title">路网灯态</h2><p>点击任一路口编辑配时</p></div>
-          <span id="route-tag" class="route-tag"></span>
         </div>
+        <form id="probe-form" class="probe-form" aria-label="车辆回放">
+          <label for="route">行驶路线<select id="route" disabled></select></label>
+          <div class="probe-departure">
+            <label for="departure">出发时刻</label>
+            <div class="number-field"><input id="departure" type="number" min="0" step="1" required value="0" aria-describedby="departure-hint" disabled><span>秒</span></div>
+          </div>
+          <button type="submit" class="button primary" id="probe-start" disabled>回放车辆</button>
+          <div class="probe-examples">
+            <button type="button" class="button subtle" id="red-example" disabled>红灯示例</button>
+            <button type="button" class="button subtle" id="green-example" disabled>绿波示例</button>
+          </div>
+          <span id="departure-hint" class="sr-only">出发时刻是小车到达首个路口停止线的时间。可直接输入，也可选择示例或点击走廊时空图。</span>
+        </form>
         <div id="map" class="map" aria-label="4 行 4 列交通信号路口">
           <div id="map-roads" class="map-roads">
             <div id="map-highlight" aria-hidden="true"></div>
-            <div id="map-vehicle" class="vehicle" aria-hidden="true" hidden></div>
+            <div id="map-stop-lines" aria-hidden="true"></div>
+            <div id="map-vehicle" class="vehicle" aria-hidden="true" hidden><span></span></div>
           </div>
         </div>
         <div class="map-toolbar">
-          <button type="button" class="button play" id="play" aria-label="播放灯态" disabled>▶</button>
+          <button type="button" class="button play" id="play" aria-label="播放仿真" disabled>▶</button>
           <output id="clock" class="time">0.0 秒</output>
           <input id="scrubber" type="range" min="0" max="0" step="0.1" value="0" aria-label="仿真时间" disabled>
           <label class="sr-only" for="rate">播放倍速</label>
           <select id="rate" aria-label="播放倍速"><option value="1">1×</option><option value="4" selected>4×</option><option value="10">10×</option></select>
         </div>
-        <div class="map-legend">
-          <span><i class="dot red"></i>红灯</span><span><i class="dot yellow"></i>黄灯</span><span><i class="dot green"></i>绿灯</span>
+        <div class="map-footer">
+          <div class="map-legend">
+            <span><i class="dot red"></i>红灯</span><span><i class="dot yellow"></i>黄灯</span><span><i class="dot green"></i>绿灯</span>
+          </div>
+          <p id="vehicle-status" class="vehicle-status" role="status"></p>
         </div>
       </section>
 
@@ -88,16 +104,12 @@
     <section id="corridor" class="panel corridor" aria-labelledby="corridor-title">
       <div class="panel-heading">
         <div><h2 id="corridor-title">走廊时空图</h2><p>按下游无阻塞计算，出发窗口含起点、不含终点。</p></div>
-        <select id="route" aria-label="选择直行走廊" disabled></select>
+        <span id="route-tag" class="route-tag"></span>
       </div>
       <div class="chart-toolbar">
         <div id="wave-caption" class="wave-caption" aria-live="polite"></div>
-        <form id="probe-form" class="probe-form">
-          <label for="departure">出发时刻</label><div class="number-field"><input id="departure" type="number" min="0" step="1" required value="0" aria-describedby="departure-hint"><span>秒</span></div>
-          <button type="submit" class="button subtle" id="probe-start" disabled>回放车辆</button>
-        </form>
+        <a class="guide-link help" href="#probe-form">返回车辆回放</a>
       </div>
-      <span id="departure-hint" class="sr-only">可输入时刻，也可点击时空图选择首口出发时刻。</span>
       <div class="chart-wrap">
         <canvas id="chart" aria-label="各路口绿灯时段、绿波到达范围和仿真时刻。可点击时空图选择出发时刻。" role="img"></canvas>
       </div>
@@ -142,7 +154,7 @@
             <li>点击地图上的路口，或用「路口配时」面板里的<strong>「选择路口」</strong>下拉框选择 16 个路口中的一个。</li>
             <li>选择<strong>东西直行或南北直行</strong>，再选绿灯或红灯时长。在「目标时长」按提示范围填入秒数。</li>
             <li>点击<strong>「计算配时预览」</strong>。顶部显示绿波指标的变化。点击地图上带蓝点的路口，查看启绿与时长的前后值。满意后点「应用到仿真」，或点「取消预览」继续使用当前方案。</li>
-            <li>在<strong>「走廊时空图」</strong>选择路线和方向，填入出发窗口内的一个时刻，再点「回放车辆」。地图下方的播放按钮、时间滑块和倍速可用于观察灯态切换。</li>
+            <li>在<strong>「路网灯态」</strong>选择行驶路线，再点「回放车辆」。默认使用红灯示例。选择「绿波示例」可观察连续通过四个路口，也可以自行填写出发时刻。用地图下方的播放按钮、时间滑块和倍速观察停车和起步。</li>
             <li>要修改车程或换向时间，先选中对应走廊或路口，再打开<strong>「路网参数」</strong>。可以设置所选方向各段的最短、最长车程，以及所选路口的黄灯、全红和绿灯上下限。提交后先预览，再应用。</li>
           </ol>
           <p class="guide-example"><strong>动手试一次。</strong> 在 120 秒演示方案里，将 1-1 路口的东西绿灯从 56 秒改为 61 秒。预览中，同一路口的南北绿灯会从 56 秒变为 51 秒。</p>
@@ -159,6 +171,8 @@
             <dd>在窗口内通过首个路口，且各段车程落在设定范围内、下游畅通，就能在后续三个路口都遇到绿灯。窗口含起点、不含终点。「已覆盖方向」统计有可用窗口的方向数，「最窄绿波窗口」显示其中最短的窗口。</dd>
             <dt>走廊时空图</dt>
             <dd>横轴是仿真时间，纵向是依次经过的路口。绿色横条是各口的绿灯时段，浅绿色带是保证通行的到达范围，蓝线是按各段车程中点回放的车辆轨迹。</dd>
+            <dt>车辆回放</dt>
+            <dd>蓝色小车沿所选方向行驶。遇红灯或黄灯时，它停在停止线前，等到绿灯亮起再通过。切换路线或配时方案后，可回放新一趟车辆。</dd>
             <dt>全网联动与计算结果</dt>
             <dd>系统锁定本次输入的目标时长，并要求 16 个方向各保有至少 1 秒绿波。求解先尽量扩大最窄窗口，再增加窗口总时长，最后尽量减少配时改动。「已复核可行」表示方案通过检查，是否确认最优以页面提示为准。「限时内未找到」表示本次搜索未找到可用方案，当前方案继续生效。</dd>
           </dl>
