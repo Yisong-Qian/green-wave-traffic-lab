@@ -97,7 +97,6 @@ function renderMetrics() {
 
 function renderMap() {
   const route = selectedRoute();
-  $("route-tag").textContent = route.road + " · " + route.direction;
   $("map-roads").dataset.axis = route.axis;
   const highlight = $("map-highlight");
   highlight.className = route.axis === "ew" ? "horizontal" : "vertical";
@@ -159,13 +158,20 @@ function chooseDeparture(time) {
 function renderCorridor() {
   const { report } = view();
   const route = selectedRoute();
-  $("route").replaceChildren(...report.routes.map(item => {
-    const label = item.road + " · " + item.direction;
-    const option = make("option", "", label);
-    option.value = item.id;
-    return option;
-  }));
-  $("route").value = route.id;
+  const axisRoutes = report.routes.filter(item => item.axis === route.axis);
+  const roads = [...new Set(axisRoutes.map(item => item.road))];
+  const directions = axisRoutes.filter(item => item.road === route.road);
+  $("route-axis").value = route.axis;
+  $("route-road").replaceChildren(...roads.map(road => new Option(road, road)));
+  $("route-road").value = route.road;
+  $("route-direction").replaceChildren(...directions.map(item => new Option(item.direction, item.id)));
+  $("route-direction").value = route.id;
+
+  const label = route.road + " · " + route.direction;
+  for (const id of ["route-tag", "chart-route-tag"]) {
+    const tag = $(id);
+    if (tag.textContent !== label) tag.textContent = label;
+  }
   $("departure").max = report.cycle - 1;
   const redDeparture = redWaitDeparture(report, route);
   $("red-example").disabled = redDeparture === null;
@@ -333,7 +339,7 @@ function populateTables(report, route) {
     button.type = "button";
     button.addEventListener("click", () => {
       selectRoute(item.id);
-      $("route").focus();
+      $("route-road").focus();
     });
     const width = item.window?.width ?? 0;
     const diff = state.preview && item.delta_width ? "（" + signed(item.delta_width) + "）" : "";
@@ -419,7 +425,7 @@ function updateControls() {
   $("edit-fields").disabled = state.busy || !state.active;
   $("settings-open").disabled = state.busy || !state.active;
   $("preview-actions").hidden = !state.preview || state.busy;
-  for (const id of ["node-select", "route", "play", "scrubber", "departure", "probe-start"]) $(id).disabled = !state.active;
+  for (const id of ["node-select", "route-fields", "play", "scrubber", "departure", "probe-start"]) $(id).disabled = !state.active;
 }
 
 function solveInBrowser(input) {
@@ -538,7 +544,19 @@ $("discard").addEventListener("click", () => {
   feedback("");
 });
 
-$("route").addEventListener("change", event => selectRoute(event.target.value));
+$("route-axis").addEventListener("change", event => {
+  const route = selectedRoute();
+  const { routes } = view().report;
+  const currentAxis = routes.filter(item => item.axis === route.axis);
+  const nextAxis = routes.filter(item => item.axis === event.target.value);
+  selectRoute(nextAxis[currentAxis.indexOf(route)].id);
+});
+$("route-road").addEventListener("change", event => {
+  const { direction } = selectedRoute();
+  const next = view().report.routes.find(item => item.road === event.target.value && item.direction === direction);
+  selectRoute(next.id);
+});
+$("route-direction").addEventListener("change", event => selectRoute(event.target.value));
 for (const id of ["red-example", "green-example"]) {
   $(id).addEventListener("click", event => chooseDeparture(Number(event.currentTarget.value)));
 }

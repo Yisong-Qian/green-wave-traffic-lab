@@ -153,11 +153,14 @@ select { appearance: none; background-image: linear-gradient(45deg, transparent 
 .chart-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 0 20px 9px; }
 .wave-caption { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; min-width: 0; }
 .wave-caption strong { padding: 6px 9px; border-radius: 6px; background: var(--green-soft); color: #145f44; font-size: .91rem; }
-.probe-form { display: grid; grid-template-columns: minmax(0, 1fr) 93px auto; align-items: end; gap: 7px 9px; margin: 0 20px 12px; scroll-margin-top: 16px; }
+.probe-form { display: grid; gap: 10px; margin: 0 20px 12px; scroll-margin-top: 16px; }
+.probe-route { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+.probe-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 7px 9px; }
+.probe-departure { width: 93px; }
 .probe-form .number-field { margin-top: 5px; }
 .probe-form .primary { min-height: 37px; }
-.probe-examples { grid-column: 1 / -1; display: flex; gap: 6px; }
-.probe-examples .button { min-height: 28px; padding: 4px 8px; font-size: .8rem; }
+.probe-examples { display: flex; gap: 6px; }
+.probe-examples .button { min-height: 37px; padding: 4px 8px; font-size: .8rem; }
 .chart-wrap { margin: 0 20px; border: 1px solid #e4ecf2; border-radius: 9px; overflow: hidden; }
 #chart { display: block; width: 100%; height: 248px; cursor: crosshair; background: #fcfdff; }
 .chart-bottom { margin: 10px 20px 15px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
@@ -234,7 +237,6 @@ dialog::backdrop { background: #192b4c60; }
   .brand, .top-actions { gap: 6px; }
   .brand { font-size: 1rem; }
   .status { padding-inline: 6px; font-size: .78rem; }
-  .probe-form { grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }
-  .probe-form > label { grid-column: 1 / -1; }
+  .probe-route { gap: 6px; }
   .settings-phase { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
