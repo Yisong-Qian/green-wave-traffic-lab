@@ -2,13 +2,18 @@ export function mod(value, cycle) {
   return ((value % cycle) + cycle) % cycle;
 }
 
-export function progressionProbe(report, route, departure, earliestPass = []) {
+function periodicPass(report, node, axis, ready) {
+  const green = report.intersections[node][axis];
+  const elapsed = mod(ready - green.start, report.cycle);
+  return elapsed < green.green ? ready : ready + report.cycle - elapsed;
+}
+
+export function progressionProbe(report, route, departure, earliestPass = [],
+  nextGreen = (node, axis, ready) => periodicPass(report, node, axis, ready)) {
   let arrival = departure;
   return route.nodes.map((node, index) => {
-    const green = report.intersections[node][route.axis];
     const ready = Math.max(arrival, earliestPass[index] ?? arrival);
-    const elapsed = mod(ready - green.start, report.cycle);
-    const pass = elapsed < green.green ? ready : ready + report.cycle - elapsed;
+    const pass = nextGreen(node, route.axis, ready);
     const stop = { node, arrival, pass };
     if (index < route.segments.length) {
       const [lo, hi] = route.segments[index].travel;
@@ -58,7 +63,7 @@ export class Timeline {
   }
 
   drawLayer() {
-    const { report, route, horizon, probe } = this.data;
+    const { report, route, horizon, probe, schedule } = this.data;
     const { width, height, left, dpr } = this.scale;
     const ctx = this.layer.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -88,11 +93,17 @@ export class Timeline {
       ctx.fillText(node, left - 10, y);
       ctx.fillStyle = "#edf1f5";
       ctx.fillRect(left, y - 8, width, 16);
-      const phase = report.intersections[node][route.axis];
       ctx.fillStyle = "#34b98a";
-      for (let start = phase.start - report.cycle; start < horizon; start += report.cycle) {
+      const windows = schedule?.greenWindows(node, route.axis, 0, horizon) ?? [];
+      if (!schedule) {
+        const phase = report.intersections[node][route.axis];
+        for (let start = phase.start - report.cycle; start < horizon; start += report.cycle) {
+          windows.push([start, start + phase.green]);
+        }
+      }
+      for (const [start, end] of windows) {
         const from = Math.max(0, start);
-        const to = Math.min(horizon, start + phase.green);
+        const to = Math.min(horizon, end);
         if (to > from) ctx.fillRect(this.x(from), y - 8, this.x(to) - this.x(from), 16);
       }
     }
@@ -102,7 +113,7 @@ export class Timeline {
     ctx.rect(left, 0, width, height - 30);
     ctx.clip();
     if (route.window) {
-      if (route.window.end > report.cycle) this.drawBand(ctx, -report.cycle);
+      if (!schedule && route.window.end > report.cycle) this.drawBand(ctx, -report.cycle);
       this.drawBand(ctx, 0);
     }
     if (probe) this.drawProbe(ctx, probe);
@@ -147,12 +158,17 @@ export class Timeline {
   draw(time) {
     this.time = time;
     if (!this.data || !this.scale) return;
-    const { dpr, height } = this.scale;
+    const { dpr, height, left, width } = this.scale;
     const ctx = this.canvas.getContext("2d");
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.drawImage(this.layer, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (this.data.schedule) {
+      const x = this.x(time);
+      ctx.fillStyle = "#d9e3f36b";
+      ctx.fillRect(x, 10, left + width - x, height - 40);
+    }
     ctx.strokeStyle = "#344765";
     ctx.setLineDash([4, 3]);
     ctx.beginPath();

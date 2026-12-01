@@ -2,7 +2,7 @@
 
 [打开在线仿真](https://yisong-qian.github.io/green-wave-traffic-lab/) · [使用与功能说明](https://yisong-qian.github.io/green-wave-traffic-lab/#guide)
 
-4×4 信号配时仿真。网站在 Web Worker 中用 YALPS 求解整秒整数规划模型，车程和配时参数留在浏览器内。预览先进行独立的相位和绿波复核。限时内只获得可行解时，页面会标明最优性尚未确认。刷新网页重新加载演示路网。
+4×4 信号配时仿真。全网车流默认使用 MPC，每轮在 Web Worker 中预测未来两个周期，并用限时候选搜索选择代价更低的绿灯分配。固定配时和单车回放可用于对照。手动配时预览使用浏览器整数求解器并复核相位和绿波。发车间隔、车程和配时参数留在浏览器内。刷新网页重新加载演示路网。
 
 ```sh
 npm ci

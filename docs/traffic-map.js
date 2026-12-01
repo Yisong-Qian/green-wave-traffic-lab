@@ -77,11 +77,11 @@ export class TrafficMap {
     }
   }
 
-  draw(traffic, time, report, selected) {
+  draw(traffic, time, report, selected, lookup = (node, axis, at) => signalAt(report.intersections[node][axis], at, report.cycle)) {
     this.layer.hidden = !traffic;
-    if (!traffic) return { waiting: 0, exited: 0 };
+    if (!traffic) return { waiting: 0, exited: 0, totalWait: 0 };
 
-    const { flows, waiting, exited } = trafficAt(traffic, time);
+    const { flows, waiting, exited, totalWait } = trafficAt(traffic, time);
     let used = 0;
     for (const { route, queues, moving } of flows) {
       const { dx, dy, heading, stops, approaches, space } = this.routes.get(route.id);
@@ -131,7 +131,7 @@ export class TrafficMap {
           placeBeforeStop(index, gap + position * this.spacing, true);
         }
         tails[index] = gap + count * this.spacing;
-        const signal = count || crossing[index] ? signalAt(report.intersections[node][axis], time, report.cycle) : "";
+        const signal = count || crossing[index] ? lookup(node, axis, time) : "";
         line.hidden = !signal && id !== selected;
         badge.hidden = count <= 1 && count <= visible;
         if (line.dataset.signal !== signal) {
@@ -155,6 +155,6 @@ export class TrafficMap {
       }
     }
     for (let i = used; i < this.cars.length; i++) this.cars[i].hidden = true;
-    return { waiting, exited };
+    return { waiting, exited, totalWait };
   }
 }

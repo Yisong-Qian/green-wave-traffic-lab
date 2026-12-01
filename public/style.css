@@ -129,7 +129,7 @@ input[type="range"] { accent-color: var(--blue); }
 .map-legend, .chart-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; color: var(--muted); font-size: .83rem; }
 .map-footer { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: space-between; margin: 0 20px 16px; }
 .map-legend span, .chart-legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.traffic-counts { display: flex; gap: 10px; color: var(--muted); font-size: .83rem; white-space: nowrap; }
+.traffic-counts { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: .83rem; white-space: nowrap; }
 .traffic-counts strong { color: var(--ink); font-variant-numeric: tabular-nums; }
 .vehicle-status { color: var(--blue-dark); font-size: .83rem; font-weight: 650; }
 .vehicle-status[data-wait="red"] { color: #a52f40; }
@@ -183,6 +183,9 @@ select { appearance: none; background-image: linear-gradient(45deg, transparent 
 .probe-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 7px 9px; }
 .probe-departure { width: 93px; }
 .traffic-interval { width: 110px; }
+.traffic-controller { min-width: 134px; }
+.mpc-status { padding: 8px 10px; border-left: 3px solid #7998d4; background: #f1f5ff; border-radius: 4px; }
+.mpc-edit-note { margin: 0 20px 12px; }
 .probe-controls .number-field { margin-top: 5px; }
 .probe-controls .primary { min-height: 37px; }
 .probe-examples { display: flex; gap: 6px; }
@@ -194,6 +197,7 @@ select { appearance: none; background-image: linear-gradient(45deg, transparent 
 .swatch.green { background: #34b98a; }
 .swatch.band { background: #c1ebdc; border: 1px solid #459f81; }
 .swatch.probe { height: 2px; background: var(--blue); }
+.swatch.forecast { background: #d9e3f3; }
 .detail { border-top: 1px solid var(--soft); padding: 11px 20px; }
 .detail:first-child { border-top: 0; }
 .detail summary { font-size: .9rem; font-weight: 650; }

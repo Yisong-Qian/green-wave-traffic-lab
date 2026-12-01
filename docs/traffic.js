@@ -4,7 +4,7 @@ import { EXIT_SECONDS, vehicleAt } from "./vehicle.js";
 export const TRAFFIC_CYCLES = 5;
 export const PASS_GAP = 2;
 
-export function createTraffic(report, intervals) {
+export function validateIntervals(intervals) {
   for (const axis of ["ew", "ns"]) {
     const interval = intervals[axis];
     if (!Number.isInteger(interval) || interval < 5 || interval > 120) {
@@ -12,33 +12,50 @@ export function createTraffic(report, intervals) {
     }
   }
 
-  const horizon = report.cycle * TRAFFIC_CYCLES;
+}
+
+export function buildTraffic(report, demand, horizon, nextGreen) {
+  for (const { intervals } of demand) validateIntervals(intervals);
   const count = { ew: 0, ns: 0 };
   for (const { axis } of report.routes) count[axis]++;
   const entrances = { ew: 0, ns: 0 };
   const flows = report.routes.map(route => {
-    const interval = intervals[route.axis];
-    const offset = Math.floor(entrances[route.axis]++ * interval / count[route.axis]);
+    const axis = route.axis;
+    const entry = entrances[axis]++;
+    const regimes = demand.filter(({ intervals }, index) => !index || intervals[axis] !== demand[index - 1].intervals[axis]);
     const vehicles = [];
     let earliestPass = [];
-    for (let departure = offset; departure < horizon; departure += interval) {
-      const stops = progressionProbe(report, route, departure, earliestPass);
-      vehicles.push({ departure, stops, exit: stops.at(-1).pass + EXIT_SECONDS });
-      earliestPass = stops.map(stop => stop.pass + PASS_GAP);
+    for (const [index, { at, intervals }] of regimes.entries()) {
+      const interval = intervals[axis];
+      const offset = Math.floor(entry * interval / count[axis]);
+      const end = Math.min(horizon, regimes[index + 1]?.at ?? horizon);
+      const first = Math.max(at + offset, (vehicles.at(-1)?.departure ?? -Infinity) + interval);
+      for (let departure = first; departure < end; departure += interval) {
+        const stops = progressionProbe(report, route, departure, earliestPass, nextGreen);
+        vehicles.push({ departure, stops, exit: stops.at(-1).pass + EXIT_SECONDS });
+        earliestPass = stops.map(stop => stop.pass + PASS_GAP);
+      }
     }
     return { route, vehicles };
   });
-  return { intervals: { ...intervals }, horizon, flows };
+  return { horizon, flows };
+}
+
+export function createTraffic(report, intervals) {
+  const demand = [{ at: 0, intervals }];
+  return { ...buildTraffic(report, demand, report.cycle * TRAFFIC_CYCLES), intervals: { ...intervals } };
 }
 
 export function trafficAt(traffic, time) {
   let waiting = 0;
   let exited = 0;
+  let totalWait = 0;
   const flows = traffic.flows.map(({ route, vehicles }) => {
     const queues = route.nodes.map(() => 0);
     const moving = [];
     for (const vehicle of vehicles) {
       if (vehicle.departure > time) break;
+      for (const stop of vehicle.stops) totalWait += Math.max(0, Math.min(time, stop.pass) - stop.arrival);
       if (vehicle.exit <= time) {
         exited++;
         continue;
@@ -53,5 +70,5 @@ export function trafficAt(traffic, time) {
     }
     return { route, queues, moving };
   });
-  return { flows, waiting, exited };
+  return { flows, waiting, exited, totalWait };
 }

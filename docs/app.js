@@ -1,8 +1,9 @@
 import { mod, progressionProbe, Timeline } from "./chart.js";
 import { demo } from "./timing.js";
 import { EXIT_SECONDS, redWaitDeparture, signalAt, vehicleAt } from "./vehicle.js";
-import { createTraffic, TRAFFIC_CYCLES } from "./traffic.js";
+import { buildTraffic, createTraffic, TRAFFIC_CYCLES } from "./traffic.js";
 import { routeLayout, setPosition, TrafficMap } from "./traffic-map.js";
+import { createSchedule, mpcReport, reviewMpc } from "./mpc.js";
 
 const $ = id => document.getElementById(id);
 const AXES = { ew: "东西", ns: "南北" };
@@ -15,10 +16,12 @@ const stopLines = [];
 let vehicleLayout;
 const state = {
   active: null, preview: null, busy: false, route: "ew1-forward", node: "1-1",
-  time: 0, horizon: 0, playing: false, frame: null, probe: null, mode: "traffic", traffic: null,
+  time: 0, horizon: 0, playing: false, frame: null, probe: null, mode: "traffic", traffic: null, mpc: null,
 };
 const view = () => state.preview || state.active;
-const selectedRoute = () => view().report.routes.find(route => route.id === state.route);
+const displayReport = () => state.mpc?.display ?? state.mpc?.base.report ?? view().report;
+const manualPreview = () => Boolean(state.preview && !state.mpc);
+const selectedRoute = () => displayReport().routes.find(route => route.id === state.route);
 const gridPosition = index => index * 100 / (GRID_SIZE - 1);
 const coord = node => node.split("-").map(index => gridPosition(Number(index) - 1));
 const format = value => Number.isInteger(value) ? String(value) : value.toFixed(1);
@@ -89,16 +92,16 @@ function paintMetric(id, value, unit) {
 }
 
 function renderMetrics() {
-  const { report } = view();
+  const report = displayReport();
   paintMetric("metric-width", report.min_width, "秒");
   paintMetric("metric-coverage", report.coverage, "/ " + report.routes.length);
   paintMetric("metric-cycle", report.cycle, "秒");
   const change = report.min_width - state.active.report.min_width;
-  $("metric-delta").textContent = state.preview && change ? signed(change) + " 秒" : "";
+  $("metric-delta").textContent = manualPreview() && change ? signed(change) + " 秒" : "";
   $("metric-delta").className = change > 0 ? "positive" : "negative";
   const status = $("plan-status");
-  status.classList.toggle("preview", Boolean(state.preview));
-  status.replaceChildren(make("i"), document.createTextNode(state.preview ? "方案预览" : "当前方案"));
+  status.classList.toggle("preview", manualPreview());
+  status.replaceChildren(make("i"), document.createTextNode(state.mpc ? "MPC 滚动配时" : manualPreview() ? "方案预览" : "当前方案"));
 }
 
 function renderMap() {
@@ -109,11 +112,13 @@ function renderMap() {
   const values = coord(route.nodes[0]);
   highlight.style.setProperty("--position", values[route.axis === "ew" ? 0 : 1] + "%");
   for (const [name, label] of roadLabels) label.classList.toggle("active", name === route.road);
+  const decision = state.mpc?.decisions[mpcEpoch()];
   for (const [node, { button }] of mapButtons) {
     button.setAttribute("aria-pressed", String(state.node === node));
     button.classList.toggle("on-route", route.nodes.includes(node));
-    const phases = view().report.intersections[node];
-    const changed = state.preview && Object.values(phases).some(phase => Object.values(phase.delta).some(Boolean));
+    const phases = displayReport().intersections[node];
+    const changed = state.mpc ? decision?.changed.includes(node)
+      : manualPreview() && Object.values(phases).some(phase => Object.values(phase.delta).some(Boolean));
     button.classList.toggle("changed", Boolean(changed));
   }
 }
@@ -129,18 +134,18 @@ function renderEditor() {
     light.id = "light-" + axis;
     heading.append(make("span", "", name + "直行"), light);
     card.append(heading);
-    const phase = view().report.intersections[state.node][axis];
+    const phase = displayReport().intersections[state.node][axis];
     for (const [key, title] of [["start", "启绿"], ["green", "绿灯时长"], ["red", "红灯时长"]]) {
       const line = make("p");
       const previous = state.active.report.intersections[state.node][axis][key];
-      const value = state.preview && previous !== phase[key]
+      const value = manualPreview() && previous !== phase[key]
         ? previous + " → " + phase[key] + " 秒" : timeText(phase[key]);
       line.append(make("span", "", title), make("strong", "", value));
       card.append(line);
     }
     return card;
   }));
-  renderEditBounds();
+  if (!state.mpc) renderEditBounds();
 }
 
 function renderEditBounds() {
@@ -168,7 +173,7 @@ function chooseDeparture(time) {
 }
 
 function renderCorridor() {
-  const { report } = view();
+  const report = displayReport();
   const route = selectedRoute();
   const axisRoutes = report.routes.filter(item => item.axis === route.axis);
   const roads = [...new Set(axisRoutes.map(item => item.road))];
@@ -184,32 +189,49 @@ function renderCorridor() {
     const tag = $(id);
     if (tag.textContent !== label) tag.textContent = label;
   }
-  $("departure").max = report.cycle - 1;
-  const redDeparture = redWaitDeparture(report, route);
-  $("red-example").disabled = redDeparture === null;
-  $("red-example").value = redDeparture ?? "";
-  $("green-example").disabled = !route.window;
-  $("green-example").value = route.window?.start ?? "";
-  chooseDeparture(redDeparture ?? route.window?.start ?? 0);
-  const caption = $("wave-caption");
-  caption.replaceChildren(make("strong", "", "出发窗口 " + windowText(route.window)));
-  if (route.window) {
-    let width = route.window.width + " 秒";
-    if (state.preview && route.delta_width) width += "（" + signed(route.delta_width) + " 秒）";
-    if (route.window.end > report.cycle) width += " · 跨周期";
-    caption.append(make("span", "help", width));
+  if (!state.mpc) {
+    $("departure").max = report.cycle - 1;
+    const redDeparture = redWaitDeparture(report, route);
+    $("red-example").disabled = redDeparture === null;
+    $("red-example").value = redDeparture ?? "";
+    $("green-example").disabled = !route.window;
+    $("green-example").value = route.window?.start ?? "";
+    chooseDeparture(redDeparture ?? route.window?.start ?? 0);
   }
-  populateTables(report, route);
+  renderRouteDetails();
   if (state.mode === "probe") layoutVehicle();
   renderTimeline();
 }
 
+function renderRouteDetails() {
+  const report = displayReport();
+  const route = selectedRoute();
+  const caption = $("wave-caption");
+  const label = state.mpc
+    ? route.window ? "本周期预计绿波 " + windowText(route.window) : "本周期无绿波"
+    : "出发窗口 " + windowText(route.window);
+  caption.replaceChildren(make("strong", "", label));
+  if (route.window) {
+    let width = route.window.width + " 秒";
+    if (manualPreview() && route.delta_width) width += "（" + signed(route.delta_width) + " 秒）";
+    if (!state.mpc && route.window.end > report.cycle) width += " · 跨周期";
+    caption.append(make("span", "help", width));
+  }
+  populateTables(report, route);
+}
+
 function playbackLimit() {
+  if (state.mpc) return state.mpc.decisions.length * state.mpc.base.report.cycle;
   return state.probe ? state.probe.at(-1).pass + EXIT_SECONDS : state.horizon;
 }
 
+function setChart() {
+  chart.set({ report: displayReport(), route: selectedRoute(), horizon: state.horizon,
+    probe: state.probe, schedule: state.mpc?.schedule });
+}
+
 function renderTimeline() {
-  const { report } = view();
+  const report = displayReport();
   const route = selectedRoute();
   if (state.mode === "traffic") {
     state.horizon = state.traffic?.horizon ?? report.cycle * TRAFFIC_CYCLES;
@@ -219,20 +241,22 @@ function renderTimeline() {
     const end = state.probe ? playbackLimit() : 0;
     state.horizon = Math.ceil(Math.max(report.cycle + longestTrip, lastEnvelope + 1, end) / 10) * 10;
   }
-  $("scrubber").max = state.horizon;
+  $("scrubber").max = state.mpc ? mpcSeekLimit() : state.horizon;
   state.time = Math.min(state.time, state.horizon);
-  chart.set({ report, route, horizon: state.horizon, probe: state.probe });
+  setChart();
   paint();
 }
 
 function paint() {
   if (!state.active) return;
-  const report = view().report;
+  syncMpcDisplay();
+  const report = displayReport();
+  const schedule = state.mpc?.schedule;
   for (const [node, { button, heads }] of mapButtons) {
     const phases = report.intersections[node];
     const labels = [node];
     for (const [axis, name] of Object.entries(AXES)) {
-      const value = signalAt(phases[axis], state.time, report.cycle);
+      const value = schedule ? schedule.signal(node, axis, state.time) : signalAt(phases[axis], state.time, report.cycle);
       if (heads[axis].dataset.state !== value) heads[axis].dataset.state = value;
       labels.push(name + LIGHTS[value]);
       if (node === state.node) {
@@ -250,8 +274,8 @@ function paint() {
   $("scrubber").value = state.time;
   chart.draw(state.time);
   if (state.mode === "traffic") {
-    const { waiting, exited } = trafficMap.draw(state.traffic, state.time, report, state.route);
-    for (const [id, count] of [["traffic-waiting", waiting], ["traffic-exited", exited]]) {
+    const { waiting, exited, totalWait } = trafficMap.draw(state.traffic, state.time, report, state.route, schedule?.signal);
+    for (const [id, count] of [["traffic-waiting", waiting], ["traffic-exited", exited], ["traffic-delay", format(totalWait)]]) {
       const element = $(id);
       if (element.textContent !== String(count)) element.textContent = count;
     }
@@ -342,12 +366,13 @@ function populateTables(report, route) {
       $("route-road").focus();
     });
     const width = item.window?.width ?? 0;
-    const diff = state.preview && item.delta_width ? "（" + signed(item.delta_width) + "）" : "";
-    return [button, windowText(item.window), timeText(width) + diff, item.bottlenecks.join("、") || "—"];
+    const diff = manualPreview() && item.delta_width ? "（" + signed(item.delta_width) + "）" : "";
+    const window = state.mpc && !item.window ? "本周期无绿波" : windowText(item.window);
+    return [button, window, timeText(width) + diff, item.bottlenecks.join("、") || "—"];
   }));
   const describe = (segment, previous) => {
     const current = timeText(segment.start) + " · " + timeText(segment.duration);
-    if (!state.preview || (segment.start === previous.start && segment.duration === previous.duration)) return current;
+    if (!manualPreview() || (segment.start === previous.start && segment.duration === previous.duration)) return current;
     return timeText(previous.start) + " · " + timeText(previous.duration) + " → " + current;
   };
   appendRows("timing-rows", Object.keys(report.intersections).sort().flatMap(node =>
@@ -361,13 +386,127 @@ function populateTables(report, route) {
 
 function renderAll() {
   const { report } = view();
-  if (state.traffic) state.traffic = createTraffic(report, state.traffic.intervals);
+  if (state.traffic && !state.mpc) state.traffic = createTraffic(report, state.traffic.intervals);
   if (state.mode === "traffic") trafficMap.layout(report.routes);
   renderMetrics();
   renderMap();
   renderEditor();
   renderCorridor();
   updateControls();
+}
+
+function mpcEpoch() {
+  const { base, decisions } = state.mpc;
+  return Math.max(0, Math.min(decisions.length - 1, Math.floor(state.time / base.report.cycle)));
+}
+
+function mpcSeekLimit() {
+  const end = playbackLimit();
+  return end < state.horizon ? Math.max(0, end - 0.1) : end;
+}
+
+function syncMpcDisplay() {
+  const run = state.mpc;
+  if (!run?.decisions.length) return;
+  const epoch = mpcEpoch();
+  const localCycles = Object.keys(run.base.plan).map(node => run.schedule.cycleIndex(node, state.time));
+  const key = [run.decisions.length, epoch, ...localCycles].join(",");
+  if (key === run.displayKey) return;
+  run.displayKey = key;
+  run.display = mpcReport(run.base.scenario, run.base.report, run.schedule, state.time, epoch);
+  renderMetrics();
+  renderMap();
+  renderEditor();
+  renderRouteDetails();
+  renderMpcStatus();
+  setChart();
+}
+
+function renderMpcStatus() {
+  const status = $("mpc-status");
+  const run = state.mpc;
+  status.hidden = !run;
+  if (!run) return;
+  const epoch = mpcEpoch();
+  const decision = run.decisions[epoch];
+  const reasons = {
+    improved: `调整 ${decision?.changed.length ?? 0} 个路口`,
+    unchanged: "没有更低代价的候选，沿用上一轮",
+    timeout: "求解超时，沿用上一轮",
+    error: "求解或复核失败，沿用上一轮",
+  };
+  const parts = [];
+  if (decision) {
+    parts.push(`第 ${epoch + 1}/${TRAFFIC_CYCLES} 周期 · 限时候选搜索 · ${reasons[decision.status]}。`);
+    parts.push(`预测排队代价 ${format(decision.before.cost)} → ${format(decision.after.cost)} 车·秒。`);
+  }
+  const next = run.decisions.length + 1;
+  if (run.solving) parts.push(`正在计算第 ${next} 周期。`);
+  if (run.pending) parts.push(`新发车间隔将在第 ${next + Number(run.solving)} 周期生效。`);
+  const message = parts.join(" ");
+  if (status.textContent !== message) status.textContent = message;
+}
+
+function requestMpcDecision(input, run) {
+  return new Promise(resolve => {
+    let worker;
+    try {
+      worker = new Worker(new URL("./mpc-worker.js", import.meta.url), { type: "module" });
+    } catch {
+      resolve({ status: "error" });
+      return;
+    }
+    let finished = false;
+    const finish = result => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timeout);
+      worker.terminate();
+      run.cancel = null;
+      resolve(result);
+    };
+    const timeout = setTimeout(() => finish({ status: "timeout" }), 1500);
+    run.cancel = () => finish({ status: "error" });
+    worker.onmessage = event => finish(event.data);
+    worker.onerror = () => finish({ status: "error" });
+    try {
+      worker.postMessage(input);
+    } catch {
+      finish({ status: "error" });
+    }
+  });
+}
+
+async function extendMpc() {
+  const run = state.mpc;
+  if (!run || run.solving || run.decisions.length >= TRAFFIC_CYCLES) return;
+  const { scenario, plan, report } = run.base;
+  const cycles = run.decisions.map(decision => decision.split);
+  if (run.pending) {
+    run.demand.push({ at: cycles.length * report.cycle, intervals: run.pending });
+    run.pending = null;
+  }
+  const input = { scenario, plan, report, cycles, demand: run.demand };
+  run.solving = true;
+  renderMpcStatus();
+  updateControls();
+  const candidate = await requestMpcDecision(input, run);
+  if (state.mpc !== run) return;
+  const decision = reviewMpc(input, candidate);
+  run.decisions.push(decision);
+  run.schedule = createSchedule(scenario, plan, [...cycles, decision.split]);
+  state.traffic = buildTraffic(report, run.demand, report.cycle * TRAFFIC_CYCLES, run.schedule.nextGreen);
+  run.solving = false;
+  renderTimeline();
+  updateControls();
+  if (state.playing) setAnimation(true);
+}
+
+function stopMpc() {
+  const run = state.mpc;
+  state.mpc = null;
+  run?.cancel?.();
+  if (run && state.preview) $("feedback").hidden = !$("feedback").textContent;
 }
 
 function setAnimation(playing) {
@@ -377,13 +516,23 @@ function setAnimation(playing) {
   $("play").textContent = playing ? "Ⅱ" : "▶";
   $("play").setAttribute("aria-label", playing ? "暂停仿真" : "播放仿真");
   if (!playing) return;
+  if (state.mpc && playbackLimit() < state.horizon && state.time >= mpcSeekLimit()) {
+    void extendMpc();
+    return;
+  }
   let last;
   const step = timestamp => {
     if (last !== undefined) {
       const limit = playbackLimit();
-      state.time = Math.min(limit, state.time + (timestamp - last) / 1000 * Number($("rate").value));
+      const time = state.time + (timestamp - last) / 1000 * Number($("rate").value);
+      state.time = Math.min(state.mpc ? mpcSeekLimit() : limit, time);
       paint();
-      if (state.time >= limit) {
+      if (state.mpc && limit < state.horizon && state.time >= mpcSeekLimit()) {
+        state.frame = null;
+        void extendMpc();
+        return;
+      }
+      if (time >= limit) {
         setAnimation(false);
         return;
       }
@@ -422,12 +571,12 @@ function renderMode() {
 function selectMode(mode) {
   if (mode === state.mode) return;
   clearPlayback();
+  stopMpc();
   state.traffic = null;
   state.mode = mode;
   $("traffic-start").textContent = "开始车流";
   renderMode();
-  if (mode === "traffic") trafficMap.layout(view().report.routes);
-  renderCorridor();
+  renderAll();
 }
 
 function selectRoute(id) {
@@ -454,11 +603,20 @@ function feedback(text, error = false) {
 }
 
 function updateControls() {
-  $("edit-fields").disabled = state.busy || !state.active;
-  $("settings-open").disabled = state.busy || !state.active;
-  $("preview-actions").hidden = !state.preview || state.busy;
+  const run = state.mpc;
+  $("edit-fields").disabled = state.busy || !state.active || Boolean(run);
+  $("edit-form").hidden = Boolean(run);
+  $("settings-open").disabled = state.busy || !state.active || Boolean(run);
+  $("preview-actions").hidden = !manualPreview() || state.busy;
+  $("mpc-edit-note").hidden = !run;
+  $("forecast-legend").hidden = !run;
+  $("traffic-update").hidden = !run;
+  $("traffic-update").disabled = !run || run.decisions.length + Number(run.solving) >= TRAFFIC_CYCLES;
+  $("traffic-start").disabled = !state.active || state.busy;
+  if (run) $("feedback").hidden = true;
+  renderMpcStatus();
   for (const id of ["node-select", "route-fields", "play", "scrubber", "departure", "probe-start",
-    "traffic-mode", "probe-mode", "traffic-ew", "traffic-ns", "traffic-start"]) $(id).disabled = !state.active;
+    "traffic-mode", "probe-mode", "traffic-ew", "traffic-ns", "traffic-controller"]) $(id).disabled = !state.active;
 }
 
 function solveInBrowser(input) {
@@ -477,7 +635,7 @@ function solveInBrowser(input) {
 }
 
 async function requestPreview(scenario, edit, priorityRoute = null) {
-  if (state.busy) return;
+  if (state.busy || state.mpc) return;
   state.busy = true;
   if (state.preview) {
     state.preview = null;
@@ -587,14 +745,14 @@ $("discard").addEventListener("click", () => {
 
 $("route-axis").addEventListener("change", event => {
   const route = selectedRoute();
-  const { routes } = view().report;
+  const { routes } = displayReport();
   const currentAxis = routes.filter(item => item.axis === route.axis);
   const nextAxis = routes.filter(item => item.axis === event.target.value);
-  selectRoute(nextAxis[currentAxis.indexOf(route)].id);
+  selectRoute(nextAxis[currentAxis.findIndex(item => item.id === route.id)].id);
 });
 $("route-road").addEventListener("change", event => {
   const { direction } = selectedRoute();
-  const next = view().report.routes.find(item => item.road === event.target.value && item.direction === direction);
+  const next = displayReport().routes.find(item => item.road === event.target.value && item.direction === direction);
   selectRoute(next.id);
 });
 $("route-direction").addEventListener("change", event => selectRoute(event.target.value));
@@ -606,7 +764,7 @@ for (const id of ["red-example", "green-example"]) {
 function seek(time) {
   if (!state.active) return;
   setAnimation(false);
-  state.time = time;
+  state.time = Math.max(0, Math.min(time, state.mpc ? mpcSeekLimit() : state.horizon));
   paint();
 }
 $("scrubber").addEventListener("input", event => seek(Number(event.target.value)));
@@ -615,7 +773,7 @@ $("play").addEventListener("click", () => {
     setAnimation(false);
     return;
   }
-  if (state.mode === "traffic" && !state.traffic) {
+  if (state.mode === "traffic" && !state.traffic && !state.mpc) {
     $("traffic-form").requestSubmit();
     return;
   }
@@ -624,14 +782,38 @@ $("play").addEventListener("click", () => {
   paint();
   setAnimation(true);
 });
+const trafficIntervals = () => ({ ew: $("traffic-ew").valueAsNumber, ns: $("traffic-ns").valueAsNumber });
+
+$("traffic-controller").addEventListener("change", () => {
+  clearPlayback();
+  stopMpc();
+  state.traffic = null;
+  $("traffic-start").textContent = "开始车流";
+  renderAll();
+});
+
 $("traffic-form").addEventListener("submit", event => {
   event.preventDefault();
-  const intervals = { ew: $("traffic-ew").valueAsNumber, ns: $("traffic-ns").valueAsNumber };
-  state.traffic = createTraffic(view().report, intervals);
-  state.time = 0;
+  if (state.busy) return;
+  clearPlayback();
+  stopMpc();
+  const intervals = trafficIntervals();
+  if ($("traffic-controller").value === "mpc") {
+    const base = state.active;
+    state.traffic = null;
+    state.mpc = { base, demand: [{ at: 0, intervals }], decisions: [], pending: null, solving: false,
+      schedule: createSchedule(base.scenario, base.plan, []) };
+  } else {
+    state.traffic = createTraffic(view().report, intervals);
+  }
   $("traffic-start").textContent = "重新开始";
-  renderTimeline();
+  renderAll();
   setAnimation(true);
+});
+$("traffic-update").addEventListener("click", () => {
+  if (!state.mpc || $("traffic-update").disabled || !$("traffic-form").reportValidity()) return;
+  state.mpc.pending = trafficIntervals();
+  renderMpcStatus();
 });
 $("probe-form").addEventListener("submit", event => {
   event.preventDefault();

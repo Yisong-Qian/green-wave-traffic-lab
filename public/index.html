@@ -52,6 +52,7 @@
             <label for="route-direction">行驶方向<select id="route-direction"></select></label>
           </fieldset>
           <form id="traffic-form" class="probe-controls" aria-label="全网车流设置">
+            <label class="traffic-controller" for="traffic-controller">周期配时<select id="traffic-controller" disabled><option value="mpc">MPC 滚动配时</option><option value="fixed">固定配时</option></select></label>
             <div class="traffic-interval">
               <label for="traffic-ew">东西发车间隔</label>
               <div class="number-field"><input id="traffic-ew" type="number" min="5" max="120" step="1" value="12" required inputmode="numeric" disabled><span>秒</span></div>
@@ -61,7 +62,9 @@
               <div class="number-field"><input id="traffic-ns" type="number" min="5" max="120" step="1" value="12" required inputmode="numeric" disabled><span>秒</span></div>
             </div>
             <button type="submit" class="button primary" id="traffic-start" disabled>开始车流</button>
+            <button type="button" class="button subtle" id="traffic-update" hidden>更新发车间隔</button>
           </form>
+          <p id="mpc-status" class="mpc-status help" role="status" hidden></p>
           <form id="probe-form" class="probe-controls" aria-label="单车回放" hidden>
             <div class="probe-departure">
               <label for="departure">出发时刻</label>
@@ -97,6 +100,7 @@
           <div id="traffic-counts" class="traffic-counts" aria-label="全网车流统计">
             <span>等待 <strong id="traffic-waiting">0</strong> 辆</span>
             <span>已驶出 <strong id="traffic-exited">0</strong> 辆</span>
+            <span>累计等待 <strong id="traffic-delay">0</strong> 车·秒</span>
           </div>
           <p id="vehicle-status" class="vehicle-status" role="status"></p>
         </div>
@@ -108,6 +112,7 @@
           <label class="node-picker" for="node-select">选择路口<select id="node-select" disabled></select></label>
         </div>
         <div id="phase-cards" class="phase-cards"></div>
+        <p id="mpc-edit-note" class="mpc-edit-note help" hidden>当前显示 MPC 仿真配时。切换到固定配时可编辑初始方案。</p>
         <form id="edit-form">
           <fieldset id="edit-fields" disabled>
             <legend class="sr-only">编辑当前路口</legend>
@@ -143,7 +148,7 @@
         <canvas id="chart" aria-label="各路口绿灯时段、绿波到达范围和仿真时刻。可点击时空图选择出发时刻。" role="img"></canvas>
       </div>
       <div class="chart-bottom">
-        <div class="chart-legend"><span><i class="swatch green"></i>绿灯时段</span><span><i class="swatch band"></i>保证通行范围</span><span id="probe-legend" hidden><i class="swatch probe"></i>回放轨迹</span></div>
+        <div class="chart-legend"><span><i class="swatch green"></i>绿灯时段</span><span><i class="swatch band"></i>绿波到达范围</span><span id="forecast-legend" hidden><i class="swatch forecast"></i>游标右侧为预计</span><span id="probe-legend" hidden><i class="swatch probe"></i>回放轨迹</span></div>
         <span id="probe-result" class="help" role="status"></span>
       </div>
       <details class="detail">
@@ -180,10 +185,10 @@
         <div>
           <h3>使用说明</h3>
           <ol class="guide-steps">
-            <li>点击地图上的路口，或用「路口配时」面板里的<strong>「选择路口」</strong>下拉框选择 16 个路口中的一个。</li>
+            <li>要手动修改配时，先选择「固定配时」，再点击地图上的路口或用「路口配时」面板中的<strong>「选择路口」</strong>下拉框切换。</li>
             <li>选择<strong>东西直行或南北直行</strong>和要编辑的信号灯，再选该道路上的「优先绿波方向」。在「目标时长」按提示填入秒数。</li>
             <li>点击<strong>「计算配时预览」</strong>。配时面板显示优先方向的绿波窗口变化，时空图切换到该方向。点击带蓝点的路口，可查看启绿与时长的前后值。可点「应用到仿真」或「取消预览」。</li>
-            <li>在<strong>「路网灯态」</strong>点击「开始车流」，16 个方向会按东西和南北的发车间隔行驶。可用地图下方的暂停、时间滑块和倍速观察 5 个周期内的排队与放行。</li>
+            <li>在<strong>「全网车流」</strong>选择「MPC 滚动配时」并开始车流。16 个方向按各自间隔发车。运行中可「更新发车间隔」，在下一个尚未求解的周期生效。可暂停或回看已生成的周期。</li>
             <li>切到<strong>「单车回放」</strong>，选择道路和行驶方向，再点「回放车辆」。可用红灯示例观察等灯，用绿波示例观察连续通行，也可自行输入出发时刻。右上角显示所选路线。</li>
             <li>要修改车程或换向时间，先选中对应走廊或路口，再打开<strong>「路网参数」</strong>。可以设置所选方向各段的最短、最长车程，以及所选路口的黄灯、全红和绿灯上下限。提交后先预览，再应用。</li>
           </ol>
@@ -203,6 +208,8 @@
             <dd>横轴是仿真时间，纵向是依次经过的路口。绿色横条是各口的绿灯时段，浅绿色带是保证通行的到达范围，蓝线是按各段车程中点回放的车辆轨迹。</dd>
             <dt>全网车流</dt>
             <dd>东西、南北发车间隔默认都是 12 秒，可设为 5–120 秒。各方向的车辆在停止线前按到达顺序排队。绿灯期间同向车辆至少间隔 2 秒通过。停止线旁的数字表示该方向的等待车辆总数，包括超出地图显示空间的车辆。</dd>
+            <dt>MPC 滚动配时</dt>
+            <dd>每轮预测未来两个周期的排队，以当前已应用的配时为初始方案，按限时候选搜索选择代价更低的绿灯分配。各路口在原有周期起点生效，车辆和队列连续。部分路线本周期可能没有绿波。可用相同发车间隔切换固定配时作对比。</dd>
             <dt>车辆回放</dt>
             <dd>蓝色小车沿所选方向行驶。遇红灯或黄灯时，它停在停止线前，等到绿灯亮起再通过。切换路线或配时方案后，可回放新一趟车辆。</dd>
             <dt>全网联动与计算结果</dt>
